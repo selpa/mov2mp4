@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(windows)]
+mod gui;
+
 const FFMPEG: &[u8] = include_bytes!("../vendor/ffmpeg.zlib");
 const FFMPEG_LICENSE: &str = include_str!("../vendor/FFMPEG_LICENSE.txt");
 const LIBHEIF_LICENSE: &str = include_str!("../vendor/LIBHEIF_LICENSE.txt");
@@ -154,8 +157,13 @@ fn run() -> Result<bool, String> {
         }
         Some(arg) => PathBuf::from(arg),
         None => {
-            print_usage();
-            return Err("MOV, HEIC, HEIF 파일 또는 해당 *.확장자 패턴을 지정하세요.".into());
+            #[cfg(windows)]
+            return gui::run().map(|_| true);
+            #[cfg(not(windows))]
+            {
+                print_usage();
+                return Err("MOV, HEIC, HEIF 파일 또는 해당 *.확장자 패턴을 지정하세요.".into());
+            }
         }
     };
     if args.next().is_some() {
