@@ -1,14 +1,12 @@
 [package]
 name = "mov2mp4"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 description = "Convert MOV to MP4 and HEIC/HEIF to JPG"
 
 [dependencies]
 miniz_oxide = "0.8"
-serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]
-tao = "0.38"
-wry = "0.58.2"
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow"] }
 rfd = { version = "0.18", default-features = false }

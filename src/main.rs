@@ -20,6 +20,13 @@ enum Kind {
 }
 
 impl Kind {
+    fn output_extension(self) -> &'static str {
+        match self {
+            Self::Mov => "mp4",
+            Self::Heif => "jpg",
+        }
+    }
+
     fn matches(self, path: &Path) -> bool {
         path.extension().is_some_and(|extension| match self {
             Self::Mov => extension.eq_ignore_ascii_case("mov"),
@@ -183,6 +190,15 @@ fn run() -> Result<bool, String> {
     };
     let mut all_succeeded = true;
     for file in inputs {
+        let output = file.with_extension(kind.output_extension());
+        if output.is_file() {
+            println!(
+                "건너뜀 : {} → {} [결과 파일이 이미 있음]",
+                file.display(),
+                output.display()
+            );
+            continue;
+        }
         let result = match kind {
             Kind::Mov => convert_mov(&file, ffmpeg.as_ref().unwrap().path()),
             Kind::Heif => convert_heif(&file, heif.as_ref().unwrap().path()),
@@ -386,6 +402,7 @@ fn timestamp() -> Result<u128, String> {
 
 fn print_usage() {
     println!("사용법: mov2mp4.exe <파일.mov | 파일.heic | 파일.heif | *.mov | *.heic | *.heif | 폴더\\*.확장자>");
+    println!("인자 없이 실행하면 화면에서 파일 또는 폴더를 선택할 수 있습니다.");
     println!("MOV는 MP4로, HEIC/HEIF는 JPG로 같은 폴더에 변환합니다. 원본은 유지합니다.");
     println!("내장 도구의 라이선스: mov2mp4.exe --license");
 }
