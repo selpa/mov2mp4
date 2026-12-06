@@ -10,3 +10,6 @@ miniz_oxide = "0.8"
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow"] }
 rfd = { version = "0.18", default-features = false }
+nom-exif = "3.8"
+little_exif = "0.6.23"
+walkers = "0.65"

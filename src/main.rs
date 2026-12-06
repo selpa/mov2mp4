@@ -5,6 +5,8 @@ use std::process::{self, Command};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(windows)]
+mod gps;
+#[cfg(windows)]
 mod gui;
 
 const FFMPEG: &[u8] = include_bytes!("../vendor/ffmpeg.zlib");
@@ -267,6 +269,14 @@ fn collect_inputs(input: &Path) -> Result<(Kind, Vec<PathBuf>), String> {
 }
 
 fn convert_mov(input: &Path, ffmpeg: &Path) -> Result<(), String> {
+    convert_mov_with_location(input, ffmpeg, gps::read(input).ok().flatten())
+}
+
+fn convert_mov_with_location(
+    input: &Path,
+    ffmpeg: &Path,
+    location: Option<gps::Location>,
+) -> Result<(), String> {
     let output = input.with_extension("mp4");
     if output.exists() {
         return Err(format!("출력 파일이 이미 있습니다: {}", output.display()));
@@ -275,7 +285,8 @@ fn convert_mov(input: &Path, ffmpeg: &Path) -> Result<(), String> {
     let started = Instant::now();
     let temporary = temporary_path(&output)?;
 
-    let result = Command::new(ffmpeg)
+    let mut command = Command::new(ffmpeg);
+    command
         .arg("-nostdin")
         .arg("-hide_banner")
         .arg("-loglevel")
@@ -290,9 +301,21 @@ fn convert_mov(input: &Path, ffmpeg: &Path) -> Result<(), String> {
         .arg("-c")
         .arg("copy")
         .arg("-movflags")
-        .arg("+faststart")
-        .arg(&temporary)
-        .status();
+        .arg(if location.is_some() {
+            "+faststart+use_metadata_tags"
+        } else {
+            "+faststart"
+        });
+    if let Some(location) = location {
+        command
+            .arg("-metadata")
+            .arg(format!("location={}", location.iso6709()));
+        command.arg("-metadata").arg(format!(
+            "com.apple.quicktime.location.ISO6709={}",
+            location.iso6709()
+        ));
+    }
+    let result = command.arg(&temporary).status();
 
     match result {
         Ok(status) if status.success() => {
@@ -327,6 +350,14 @@ fn convert_mov(input: &Path, ffmpeg: &Path) -> Result<(), String> {
 }
 
 fn convert_heif(input: &Path, heif_decoder: &Path) -> Result<(), String> {
+    convert_heif_with_location(input, heif_decoder, gps::read(input).ok().flatten())
+}
+
+fn convert_heif_with_location(
+    input: &Path,
+    heif_decoder: &Path,
+    location: Option<gps::Location>,
+) -> Result<(), String> {
     let output = input.with_extension("jpg");
     if output.exists() {
         return Err(format!("출력 파일이 이미 있습니다: {}", output.display()));
@@ -344,6 +375,12 @@ fn convert_heif(input: &Path, heif_decoder: &Path) -> Result<(), String> {
 
     match result {
         Ok(result) if result.status.success() && temporary.is_file() => {
+            if let Some(location) = location {
+                if let Err(error) = gps::write_image(&temporary, location) {
+                    let _ = fs::remove_file(&temporary);
+                    return Err(error);
+                }
+            }
             if output.exists() {
                 let _ = fs::remove_file(&temporary);
                 return Err(format!(
@@ -393,6 +430,106 @@ fn temporary_path(output: &Path) -> Result<PathBuf, String> {
     Ok(output.with_file_name(name))
 }
 
+#[cfg(windows)]
+fn update_output_location(
+    output: &Path,
+    kind: Kind,
+    location: gps::Location,
+    ffmpeg: Option<&Path>,
+) -> Result<(), String> {
+    let temporary = temporary_path(output)?;
+    let result = match kind {
+        Kind::Heif => {
+            fs::copy(output, &temporary).map_err(|error| format!("JPG 복사 실패: {error}"))?;
+            gps::write_image(&temporary, location)
+        }
+        Kind::Mov => {
+            let ffmpeg = ffmpeg.ok_or("FFmpeg을 찾을 수 없습니다.")?;
+            let status = Command::new(ffmpeg)
+                .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-n", "-i"])
+                .arg(output)
+                .args([
+                    "-map",
+                    "0",
+                    "-c",
+                    "copy",
+                    "-map_metadata",
+                    "0",
+                    "-movflags",
+                    "+faststart+use_metadata_tags",
+                ])
+                .arg("-metadata")
+                .arg(format!("location={}", location.iso6709()))
+                .arg("-metadata")
+                .arg(format!(
+                    "com.apple.quicktime.location.ISO6709={}",
+                    location.iso6709()
+                ))
+                .arg(&temporary)
+                .status()
+                .map_err(|error| format!("FFmpeg 실행 실패: {error}"))?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(format!("MP4 위치 기록 실패 ({status})"))
+            }
+        }
+    };
+    if let Err(error) = result {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    let backup = output.with_extension(format!("{}.gps-backup", kind.output_extension()));
+    if backup.exists() {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("백업 파일이 이미 있습니다: {}", backup.display()));
+    }
+    fs::rename(output, &backup).map_err(|error| {
+        let _ = fs::remove_file(&temporary);
+        format!("기존 결과 파일을 백업할 수 없습니다: {error}")
+    })?;
+    if let Err(error) = fs::rename(&temporary, output) {
+        let _ = fs::rename(&backup, output);
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("위치를 기록한 파일을 저장할 수 없습니다: {error}"));
+    }
+    let _ = fs::remove_file(&backup);
+    Ok(())
+}
+
+#[cfg(windows)]
+fn update_original_image_location(path: &Path, location: gps::Location) -> Result<(), String> {
+    let temporary = temporary_path(path)?;
+    fs::copy(path, &temporary).map_err(|error| format!("이미지 복사 실패: {error}"))?;
+    if let Err(error) = gps::write_image(&temporary, location) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    let extension = path.extension().unwrap_or_default().to_string_lossy();
+    let backup = path.with_extension(format!("{extension}.gps-backup"));
+    if backup.exists() {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("백업 파일이 이미 있습니다: {}", backup.display()));
+    }
+    fs::rename(path, &backup).map_err(|error| {
+        let _ = fs::remove_file(&temporary);
+        format!("원본 이미지를 백업할 수 없습니다: {error}")
+    })?;
+    if let Err(error) = fs::rename(&temporary, path) {
+        let restore = fs::rename(&backup, path);
+        let _ = fs::remove_file(&temporary);
+        return Err(match restore {
+            Ok(()) => format!("위치를 기록한 이미지를 저장할 수 없습니다: {error}"),
+            Err(restore_error) => format!(
+                "이미지 복구 실패. 백업 파일 {}: {restore_error}",
+                backup.display()
+            ),
+        });
+    }
+    let _ = fs::remove_file(&backup);
+    Ok(())
+}
+
 fn timestamp() -> Result<u128, String> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -405,4 +542,122 @@ fn print_usage() {
     println!("인자 없이 실행하면 화면에서 파일 또는 폴더를 선택할 수 있습니다.");
     println!("MOV는 MP4로, HEIC/HEIF는 JPG로 같은 폴더에 변환합니다. 원본은 유지합니다.");
     println!("내장 도구의 라이선스: mov2mp4.exe --license");
+}
+
+#[cfg(all(test, windows))]
+mod gps_video_tests {
+    use super::*;
+
+    #[test]
+    fn mov_to_mp4_keeps_location() {
+        let ffmpeg = EmbeddedFfmpeg::new().unwrap();
+        let directory = env::temp_dir().join(format!("mov2mp4-gps-video-{}", process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let input = directory.join("sample.mov");
+        let status = Command::new(ffmpeg.path())
+            .args([
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=16x16:r=1",
+                "-t",
+                "1",
+                "-c:v",
+                "mpeg4",
+                "-y",
+            ])
+            .arg(&input)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let expected = gps::Location {
+            latitude: 37.5665,
+            longitude: 126.9780,
+        };
+        convert_mov_with_location(&input, ffmpeg.path(), Some(expected)).unwrap();
+        let metadata = Command::new(ffmpeg.path())
+            .args(["-hide_banner", "-loglevel", "error", "-i"])
+            .arg(input.with_extension("mp4"))
+            .args(["-f", "ffmetadata", "-"])
+            .output()
+            .unwrap();
+        assert!(metadata.status.success());
+        let text = String::from_utf8_lossy(&metadata.stdout);
+        assert!(
+            text.contains("com.apple.quicktime.location.ISO6709=+37.56650+126.97800/"),
+            "{text}"
+        );
+        let replacement = gps::Location {
+            latitude: 35.1796,
+            longitude: 129.0756,
+        };
+        let output = input.with_extension("mp4");
+        update_output_location(&output, Kind::Mov, replacement, Some(ffmpeg.path())).unwrap();
+        let updated = Command::new(ffmpeg.path())
+            .args(["-hide_banner", "-loglevel", "error", "-i"])
+            .arg(&output)
+            .args(["-f", "ffmetadata", "-"])
+            .output()
+            .unwrap();
+        let updated_text = String::from_utf8_lossy(&updated.stdout);
+        assert!(
+            updated_text.contains("com.apple.quicktime.location.ISO6709=+35.17960+129.07560/"),
+            "{updated_text}"
+        );
+        assert!(!output.with_extension("mp4.gps-backup").exists());
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn other_image_formats_keep_location() {
+        let ffmpeg = EmbeddedFfmpeg::new().unwrap();
+        let directory = env::temp_dir().join(format!("mov2mp4-gps-images-{}", process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let source = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/screenshot.jpg"
+        ));
+        let expected = gps::Location {
+            latitude: 37.5665,
+            longitude: 126.9780,
+        };
+        for extension in ["jpg", "png"] {
+            let path = directory.join(format!("sample.{extension}"));
+            let status = Command::new(ffmpeg.path())
+                .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"])
+                .arg(source)
+                .args(["-frames:v", "1"])
+                .arg(&path)
+                .status()
+                .unwrap();
+            assert!(status.success(), "{extension}");
+            update_original_image_location(&path, expected).unwrap();
+            let actual = gps::read(&path)
+                .unwrap()
+                .unwrap_or_else(|| panic!("GPS not readable from {extension}"));
+            assert!(
+                (actual.latitude - expected.latitude).abs() < 0.00001,
+                "{extension}"
+            );
+            assert!(
+                (actual.longitude - expected.longitude).abs() < 0.00001,
+                "{extension}"
+            );
+            assert!(!path
+                .with_extension(format!("{extension}.gps-backup"))
+                .exists());
+            let decoded = Command::new(ffmpeg.path())
+                .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
+                .arg(&path)
+                .args(["-f", "null", "NUL"])
+                .status()
+                .unwrap();
+            assert!(decoded.success(), "{extension} image became unreadable");
+        }
+        let _ = fs::remove_dir_all(directory);
+    }
 }
