@@ -43,6 +43,13 @@ struct Row {
     status: Status,
     gps: Result<Option<Location>, String>,
     selected_location: Option<Location>,
+    selected_for_location: bool,
+}
+
+#[derive(Clone, Copy)]
+enum MapTarget {
+    Row(usize),
+    SelectedImages,
 }
 
 enum Progress {
@@ -58,7 +65,7 @@ struct NativeApp {
     receiver: Receiver<Progress>,
     busy: bool,
     notice: String,
-    map_row: Option<usize>,
+    map_target: Option<MapTarget>,
     map_selection: Option<Location>,
     map_tiles: HttpTiles,
     map_memory: MapMemory,
@@ -147,7 +154,7 @@ impl NativeApp {
             receiver,
             busy: false,
             notice: String::new(),
-            map_row: None,
+            map_target: None,
             map_selection: None,
             map_tiles,
             map_memory: MapMemory::default(),
@@ -182,6 +189,7 @@ impl NativeApp {
                     path,
                     status: Status::Pending,
                     selected_location: None,
+                    selected_for_location: false,
                 });
             }
         }
@@ -291,7 +299,7 @@ impl NativeApp {
     }
 
     fn main_panel(&mut self, root: &mut egui::Ui) {
-        if self.map_row.is_some() {
+        if self.map_target.is_some() {
             egui::Panel::left("files_with_map")
                 .exact_size(400.0)
                 .resizable(false)
@@ -441,8 +449,26 @@ impl NativeApp {
                                     .clicked()
                                 {
                                     self.rows.clear();
-                                    self.map_row = None;
+                                    self.map_target = None;
                                     self.notice.clear();
+                                }
+                                let selected_count = self.rows.iter().filter(|row| row.selected_for_location && bulk_eligible(row)).count();
+                                if ui
+                                    .add_enabled(
+                                        !self.busy && selected_count >= 2,
+                                        egui::Button::new(
+                                            RichText::new(format!("같은 위치 ({selected_count})"))
+                                                .size(11.0)
+                                                .color(SLATE),
+                                        )
+                                        .fill(WHITE)
+                                        .stroke(Stroke::new(1.0, MAP_BUTTON_BORDER))
+                                        .min_size(Vec2::new(88.0, 22.0)),
+                                    )
+                                    .on_hover_text("GPS가 없는 이미지 여러 개를 체크한 뒤 같은 위치를 지정합니다.")
+                                    .clicked()
+                                {
+                                    self.open_selected_map();
                                 }
                             });
                         });
@@ -473,7 +499,7 @@ impl NativeApp {
                             let mut remove = None;
                             let mut run = None;
                             let mut pick = None;
-                            for (index, row) in self.rows.iter().enumerate() {
+                            for (index, row) in self.rows.iter_mut().enumerate() {
                                 if index > 0 {
                                     ui.separator();
                                 }
@@ -481,9 +507,20 @@ impl NativeApp {
                                     ui.spacing_mut().item_spacing.x = 5.0;
                                     let is_video = Kind::Mov.matches(&row.path);
                                     let is_image_only = editable_image(&row.path);
+                                    if !is_video {
+                                        if bulk_eligible(row) {
+                                            ui.add_enabled(
+                                                !self.busy,
+                                                egui::Checkbox::without_text(&mut row.selected_for_location),
+                                            )
+                                            .on_hover_text("같은 GPS 위치를 지정할 이미지 선택");
+                                        } else {
+                                            ui.add_space(18.0);
+                                        }
+                                    }
                                     file_icon(ui, is_video);
                                     ui.allocate_ui_with_layout(
-                                        Vec2::new((ui.available_width() - 145.0).max(105.0), 22.0),
+                                        Vec2::new((ui.available_width() - 145.0).max(75.0), 22.0),
                                         Layout::left_to_right(Align::Center),
                                         |ui| {
                                             ui.add(
@@ -612,13 +649,13 @@ impl NativeApp {
                             }
                             if let Some(index) = remove {
                                 self.rows.remove(index);
-                                if let Some(selected) = self.map_row {
-                                    self.map_row = if selected == index {
+                                if let Some(MapTarget::Row(selected)) = self.map_target {
+                                    self.map_target = if selected == index {
                                         None
                                     } else if selected > index {
-                                        Some(selected - 1)
+                                        Some(MapTarget::Row(selected - 1))
                                     } else {
-                                        Some(selected)
+                                        Some(MapTarget::Row(selected))
                                     };
                                 }
                             } else if let Some(index) = run {
@@ -646,24 +683,70 @@ impl NativeApp {
                 self.map_memory
                     .center_at(lon_lat(location.longitude, location.latitude));
             }
-            self.map_row = Some(index);
+            self.map_target = Some(MapTarget::Row(index));
         }
     }
 
-    fn map_panel(&mut self, root: &mut egui::Ui) {
-        let Some(index) = self.map_row else { return };
-        if index >= self.rows.len() {
-            self.map_row = None;
-            return;
+    fn open_selected_map(&mut self) {
+        let mut locations = self
+            .rows
+            .iter()
+            .filter(|row| row.selected_for_location && bulk_eligible(row))
+            .map(|row| row.selected_location);
+        let first = locations.next().flatten();
+        self.map_selection = if locations.all(|location| location == first) {
+            first
+        } else {
+            None
+        };
+        self.map_memory = MapMemory::default();
+        let _ = self.map_memory.set_zoom(if self.map_selection.is_some() {
+            13.0
+        } else {
+            5.0
+        });
+        if let Some(location) = self.map_selection {
+            self.map_memory
+                .center_at(lon_lat(location.longitude, location.latitude));
         }
-        let read_only = self.rows[index]
-            .gps
-            .as_ref()
-            .ok()
-            .and_then(|location| *location)
-            .is_some()
-            || (matches!(self.rows[index].status, Status::Done(_))
-                && self.rows[index].selected_location.is_some());
+        self.map_target = Some(MapTarget::SelectedImages);
+    }
+
+    fn map_panel(&mut self, root: &mut egui::Ui) {
+        let Some(target) = self.map_target else {
+            return;
+        };
+        let (filename, read_only) = match target {
+            MapTarget::Row(index) => {
+                let Some(row) = self.rows.get(index) else {
+                    self.map_target = None;
+                    return;
+                };
+                let read_only = row
+                    .gps
+                    .as_ref()
+                    .ok()
+                    .and_then(|location| *location)
+                    .is_some()
+                    || (matches!(row.status, Status::Done(_)) && row.selected_location.is_some());
+                (
+                    row.path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                    read_only,
+                )
+            }
+            MapTarget::SelectedImages => {
+                let count = self
+                    .rows
+                    .iter()
+                    .filter(|row| row.selected_for_location && bulk_eligible(row))
+                    .count();
+                (format!("선택한 이미지 {count}개"), false)
+            }
+        };
         egui::CentralPanel::default()
             .frame(
                 Frame::new()
@@ -671,11 +754,6 @@ impl NativeApp {
                     .inner_margin(egui::Margin::symmetric(14, 12)),
             )
             .show(root, |ui| {
-                let filename = self.rows[index]
-                    .path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy();
                 ui.label(RichText::new("위치 정보").size(16.0).strong());
                 ui.label(RichText::new(filename).size(12.0).color(MUTED));
                 ui.add_space(6.0);
@@ -805,14 +883,30 @@ impl NativeApp {
                             )
                             .clicked()
                         {
-                            self.map_row = None;
+                            self.map_target = None;
                         }
                         if !read_only
                             && ui
                                 .add_enabled(
-                                    self.map_selection.is_some(),
+                                    self.map_selection.is_some()
+                                        && (matches!(target, MapTarget::Row(_))
+                                            || self
+                                                .rows
+                                                .iter()
+                                                .filter(|row| {
+                                                    row.selected_for_location && bulk_eligible(row)
+                                                })
+                                                .count()
+                                                >= 2),
                                     egui::Button::new(
-                                        RichText::new("이 위치 사용").color(CHARCOAL),
+                                        RichText::new(
+                                            if matches!(target, MapTarget::SelectedImages) {
+                                                "선택 이미지 저장"
+                                            } else {
+                                                "이 위치 사용"
+                                            },
+                                        )
+                                        .color(CHARCOAL),
                                     )
                                     .fill(PRIMARY_BUTTON)
                                     .stroke(Stroke::new(1.0, MAP_BUTTON_BORDER))
@@ -820,13 +914,32 @@ impl NativeApp {
                                 )
                                 .clicked()
                         {
-                            self.rows[index].selected_location = self.map_selection;
-                            self.rows[index].status = Status::Pending;
-                            self.notice = if editable_image(&self.rows[index].path) {
-                                "위치를 선택했습니다. 저장하면 원본 이미지에 기록됩니다.".into()
-                            } else {
-                                "위치를 선택했습니다. 변환하면 결과 파일에 기록됩니다.".into()
-                            };
+                            match target {
+                                MapTarget::Row(index) => {
+                                    self.rows[index].selected_location = self.map_selection;
+                                    self.rows[index].status = Status::Pending;
+                                    self.notice = if editable_image(&self.rows[index].path) {
+                                        "위치를 선택했습니다. 저장하면 원본 이미지에 기록됩니다."
+                                            .into()
+                                    } else {
+                                        "위치를 선택했습니다. 변환하면 결과 파일에 기록됩니다."
+                                            .into()
+                                    };
+                                }
+                                MapTarget::SelectedImages => {
+                                    let mut indices = Vec::new();
+                                    for (index, row) in self.rows.iter_mut().enumerate() {
+                                        if row.selected_for_location && bulk_eligible(row) {
+                                            row.selected_location = self.map_selection;
+                                            row.status = Status::Pending;
+                                            row.selected_for_location = false;
+                                            indices.push(index);
+                                        }
+                                    }
+                                    self.map_target = None;
+                                    self.start_indices(indices);
+                                }
+                            }
                         }
                     });
                 });
@@ -850,12 +963,16 @@ impl eframe::App for NativeApp {
                 self.add_paths(dropped);
             }
         }
-        let map_was_open = self.map_row.is_some();
+        let map_was_open = self.map_target.is_some();
         self.main_panel(ui);
-        if map_was_open != self.map_row.is_some() {
+        if map_was_open != self.map_target.is_some() {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
-                    if self.map_row.is_some() { 800.0 } else { 400.0 },
+                    if self.map_target.is_some() {
+                        800.0
+                    } else {
+                        400.0
+                    },
                     520.0,
                 )));
         }
@@ -875,6 +992,12 @@ fn editable_image(path: &Path) -> bool {
             .iter()
             .any(|candidate| ext.eq_ignore_ascii_case(candidate))
     })
+}
+
+fn bulk_eligible(row: &Row) -> bool {
+    !Kind::Mov.matches(&row.path)
+        && matches!(&row.gps, Ok(None))
+        && !(matches!(row.status, Status::Done(_)) && row.selected_location.is_some())
 }
 
 fn file_icon(ui: &mut egui::Ui, is_video: bool) {

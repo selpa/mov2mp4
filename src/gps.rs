@@ -2,7 +2,7 @@ use std::path::Path;
 
 use little_exif::{exif_tag::ExifTag, metadata::Metadata, rational::uR64};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Location {
     pub latitude: f64,
     pub longitude: f64,
