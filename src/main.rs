@@ -293,7 +293,7 @@ fn convert_mov_with_location(
         .arg("error")
         .arg("-n")
         .arg("-i")
-        .arg(&input)
+        .arg(input)
         .arg("-map")
         .arg("0:v:0")
         .arg("-map")

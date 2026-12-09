@@ -13,3 +13,4 @@ rfd = { version = "0.18", default-features = false }
 nom-exif = "3.8"
 little_exif = "0.6.23"
 walkers = "0.65"
+egui_extras = { version = "0.37", default-features = false, features = ["svg"] }

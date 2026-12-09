@@ -16,19 +16,26 @@ use crate::{
 };
 use walkers::{lon_lat, sources::OpenStreetMap, HttpOptions, HttpTiles, Map, MapMemory};
 
-const BG: Color32 = Color32::from_rgb(246, 245, 242);
-const WHITE: Color32 = Color32::WHITE;
-const CHARCOAL: Color32 = Color32::from_rgb(43, 43, 40);
-const SLATE: Color32 = Color32::from_rgb(62, 61, 57);
-const PRIMARY_BUTTON: Color32 = Color32::from_rgb(196, 169, 137);
-const PRIMARY_PRESSED: Color32 = Color32::from_rgb(166, 140, 110);
-const MAP_BUTTON: Color32 = Color32::from_rgb(224, 207, 184);
-const MAP_BUTTON_BORDER: Color32 = Color32::from_rgb(139, 113, 86);
-const MUTED: Color32 = Color32::from_rgb(109, 107, 102);
-const LINE: Color32 = Color32::from_rgb(222, 219, 213);
-const HEADER_BG: Color32 = Color32::from_rgb(239, 237, 233);
-const SUCCESS: Color32 = Color32::from_rgb(49, 105, 77);
-const ERROR: Color32 = Color32::from_rgb(164, 72, 62);
+const BG: Color32 = Color32::from_rgb(247, 248, 248);
+const WHITE: Color32 = Color32::from_rgb(255, 255, 255);
+const CHARCOAL: Color32 = Color32::from_rgb(39, 48, 53);
+const SLATE: Color32 = Color32::from_rgb(67, 81, 89);
+const PRIMARY_BUTTON: Color32 = Color32::from_rgb(66, 119, 147);
+const PRIMARY_PRESSED: Color32 = Color32::from_rgb(49, 96, 121);
+const LOCATION_PIN: Color32 = Color32::from_rgb(208, 87, 69);
+const MAP_BUTTON: Color32 = Color32::from_rgb(249, 251, 252);
+const MAP_BUTTON_BORDER: Color32 = Color32::from_rgb(179, 194, 202);
+const MUTED: Color32 = Color32::from_rgb(105, 117, 124);
+const LINE: Color32 = Color32::from_rgb(215, 224, 228);
+const HEADER_BG: Color32 = Color32::from_rgb(237, 242, 244);
+const SUCCESS: Color32 = Color32::from_rgb(53, 112, 79);
+const ERROR: Color32 = Color32::from_rgb(174, 72, 66);
+
+const BASE_WIDTH: f32 = 540.0;
+const BASE_HEIGHT: f32 = 700.0;
+const MAP_WIDTH: f32 = 1140.0;
+const MAP_HEIGHT: f32 = 760.0;
+const MAP_TILE_HEIGHT: f32 = 475.0;
 
 enum Status {
     Pending,
@@ -69,6 +76,7 @@ struct NativeApp {
     map_selection: Option<Location>,
     map_tiles: HttpTiles,
     map_memory: MapMemory,
+    pin_texture: egui::TextureHandle,
     queue_card_rect: egui::Rect,
 }
 
@@ -76,7 +84,7 @@ pub fn run() -> Result<(), String> {
     hide_own_console();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([400.0, 520.0])
+            .with_inner_size([BASE_WIDTH, BASE_HEIGHT])
             .with_resizable(false)
             .with_maximize_button(false)
             .with_icon(egui::IconData {
@@ -120,8 +128,11 @@ impl NativeApp {
         style.visuals.panel_fill = BG;
         style.visuals.override_text_color = Some(CHARCOAL);
         style.visuals.widgets.active.bg_fill = PRIMARY_PRESSED;
-        style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(237, 235, 231);
-        style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(227, 224, 219);
+        style.visuals.widgets.inactive.bg_fill = MAP_BUTTON;
+        style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, MAP_BUTTON_BORDER);
+        style.visuals.widgets.hovered.bg_fill = HEADER_BG;
+        style.visuals.selection.bg_fill = PRIMARY_BUTTON;
+        style.visuals.selection.stroke = Stroke::new(1.0, WHITE);
         for widget in [
             &mut style.visuals.widgets.noninteractive,
             &mut style.visuals.widgets.inactive,
@@ -147,6 +158,15 @@ impl NativeApp {
             },
             cc.egui_ctx.clone(),
         );
+        let pin_image = egui_extras::image::load_svg_bytes_with_size(
+            include_bytes!("../assets/location-pin.svg"),
+            egui::SizeHint::Width(96),
+            &Default::default(),
+        )
+        .expect("bundled location pin SVG must be valid");
+        let pin_texture =
+            cc.egui_ctx
+                .load_texture("location-pin", pin_image, egui::TextureOptions::LINEAR);
         Self {
             rows: Vec::new(),
             active: Vec::new(),
@@ -158,6 +178,7 @@ impl NativeApp {
             map_selection: None,
             map_tiles,
             map_memory: MapMemory::default(),
+            pin_texture,
             queue_card_rect: egui::Rect::NOTHING,
         }
     }
@@ -301,7 +322,7 @@ impl NativeApp {
     fn main_panel(&mut self, root: &mut egui::Ui) {
         if self.map_target.is_some() {
             egui::Panel::left("files_with_map")
-                .exact_size(400.0)
+                .exact_size(BASE_WIDTH)
                 .resizable(false)
                 .frame(
                     Frame::new()
@@ -346,12 +367,12 @@ impl NativeApp {
                 })
                 .size(13.0)
                 .strong()
-                .color(CHARCOAL),
+                .color(WHITE),
             )
             .fill(PRIMARY_BUTTON)
             .stroke(Stroke::new(1.0, MAP_BUTTON_BORDER))
             .corner_radius(3.0)
-            .min_size(Vec2::new(120.0, 34.0));
+            .min_size(Vec2::new(132.0, 34.0));
             if ui
                 .add_enabled(!self.busy && !self.rows.is_empty(), button)
                 .clicked()
@@ -363,7 +384,7 @@ impl NativeApp {
             } else {
                 &self.notice
             };
-            ui.add(egui::Label::new(RichText::new(text).size(11.0).color(MUTED)).truncate())
+            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(MUTED)).truncate())
                 .on_hover_text(text);
         });
     }
@@ -377,11 +398,11 @@ impl NativeApp {
                         RichText::new("📄  파일 선택")
                             .size(12.0)
                             .strong()
-                            .color(CHARCOAL),
+                            .color(WHITE),
                     )
                     .fill(PRIMARY_BUTTON)
                     .stroke(Stroke::new(1.0, MAP_BUTTON_BORDER))
-                    .min_size(Vec2::new(84.0, 28.0)),
+                    .min_size(Vec2::new(90.0, 28.0)),
                 )
                 .clicked()
             {
@@ -401,7 +422,7 @@ impl NativeApp {
                     egui::Button::new(RichText::new("📁  폴더 선택").size(12.0))
                         .fill(MAP_BUTTON)
                         .stroke(Stroke::new(1.0, MAP_BUTTON_BORDER))
-                        .min_size(Vec2::new(84.0, 28.0)),
+                        .min_size(Vec2::new(90.0, 28.0)),
                 )
                 .clicked()
             {
@@ -414,6 +435,11 @@ impl NativeApp {
 
     fn queue(&mut self, ui: &mut egui::Ui) {
         let width = ui.available_width();
+        let list_height = if self.map_target.is_some() {
+            490.0
+        } else {
+            460.0
+        };
         let card = Frame::new()
             .fill(WHITE)
             .stroke(Stroke::new(1.0, LINE))
@@ -440,7 +466,7 @@ impl NativeApp {
                                     .add_enabled(
                                         !self.busy && !self.rows.is_empty(),
                                         egui::Button::new(
-                                            RichText::new("목록 제외").size(11.0).color(SLATE),
+                                            RichText::new("목록 제외").size(12.0).color(SLATE),
                                         )
                                         .fill(WHITE)
                                         .stroke(Stroke::new(1.0, MAP_BUTTON_BORDER))
@@ -458,7 +484,7 @@ impl NativeApp {
                                         !self.busy && selected_count >= 2,
                                         egui::Button::new(
                                             RichText::new(format!("같은 위치 ({selected_count})"))
-                                                .size(11.0)
+                                                .size(12.0)
                                                 .color(SLATE),
                                         )
                                         .fill(WHITE)
@@ -476,22 +502,22 @@ impl NativeApp {
                 ui.add_space(2.0);
                 ui.spacing_mut().scroll.floating = false;
                 egui::ScrollArea::vertical()
-                    .max_height(280.0)
+                    .max_height(list_height)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.set_min_height(280.0);
+                        ui.set_min_height(list_height);
                         if self.rows.is_empty() {
                             ui.add_space(100.0);
                             ui.vertical_centered(|ui| {
                                 ui.label(
-                                    RichText::new("선택한 파일이 없습니다")
+                                            RichText::new("선택한 파일이 없습니다")
                                         .size(13.0)
                                         .color(CHARCOAL),
                                 );
                                 ui.label(
                                     RichText::new("MOV 또는 이미지 파일을 추가해 주세요.")
-                                        .size(11.0)
+                                        .size(12.0)
                                         .color(MUTED),
                                 );
                             });
@@ -504,10 +530,12 @@ impl NativeApp {
                                     ui.separator();
                                 }
                                 ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                    ui.spacing_mut().item_spacing.x = 4.0;
                                     let is_video = Kind::Mov.matches(&row.path);
                                     let is_image_only = editable_image(&row.path);
-                                    if !is_video {
+                                    if is_video {
+                                        ui.add_space(18.0);
+                                    } else {
                                         if bulk_eligible(row) {
                                             ui.add_enabled(
                                                 !self.busy,
@@ -519,8 +547,17 @@ impl NativeApp {
                                         }
                                     }
                                     file_icon(ui, is_video);
+                                    let location = row.selected_location.or_else(|| {
+                                        row.gps.as_ref().ok().and_then(|location| *location)
+                                    });
+                                    if location_pin(ui, &self.pin_texture, location.is_some())
+                                        .clicked()
+                                        && !self.busy
+                                    {
+                                        pick = Some(index);
+                                    }
                                     ui.allocate_ui_with_layout(
-                                        Vec2::new((ui.available_width() - 145.0).max(75.0), 22.0),
+                                        Vec2::new(180.0, 24.0),
                                         Layout::left_to_right(Align::Center),
                                         |ui| {
                                             ui.add(
@@ -531,7 +568,7 @@ impl NativeApp {
                                                             .unwrap_or_default()
                                                             .to_string_lossy(),
                                                     )
-                                                    .size(12.0),
+                                                    .size(13.0),
                                                 )
                                                 .truncate(),
                                             )
@@ -563,16 +600,37 @@ impl NativeApp {
                                                     } else {
                                                         "변환"
                                                     })
-                                                    .size(11.0)
+                                                    .size(12.0)
                                                     .color(SLATE),
                                                 )
                                                 .fill(MAP_BUTTON)
                                                 .stroke(Stroke::new(1.0, MAP_BUTTON_BORDER))
-                                                .min_size(Vec2::new(38.0, 22.0)),
+                                                .min_size(Vec2::new(40.0, 24.0)),
                                             )
                                             .clicked()
                                         {
                                             run = Some(index);
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                !self.busy,
+                                                egui::Button::new(
+                                                    RichText::new("GPS")
+                                                        .size(12.0)
+                                                        .color(CHARCOAL),
+                                                )
+                                                .fill(MAP_BUTTON)
+                                                .stroke(Stroke::new(1.0, MAP_BUTTON_BORDER))
+                                                .min_size(Vec2::new(38.0, 24.0)),
+                                            )
+                                            .on_hover_text(if location.is_some() {
+                                                "위치 보기"
+                                            } else {
+                                                "위치 지정"
+                                            })
+                                            .clicked()
+                                        {
+                                            pick = Some(index);
                                         }
                                         let (status, color) = match &row.status {
                                             Status::Pending => ("대기".to_owned(), MUTED),
@@ -591,46 +649,8 @@ impl NativeApp {
                                             Status::Skipped => ("건너뜀".to_owned(), MUTED),
                                             Status::Failed(_) => ("실패".to_owned(), ERROR),
                                         };
-                                        ui.label(RichText::new(status).size(11.0).color(color));
+                                        ui.label(RichText::new(status).size(12.0).color(color));
                                     });
-                                });
-                                ui.horizontal(|ui| {
-                                    ui.add_space(22.0);
-                                    let location = row.selected_location.or_else(|| {
-                                        row.gps.as_ref().ok().and_then(|location| *location)
-                                    });
-                                    let label = if let Some(location) = location {
-                                        format!(
-                                            "위치  {:.5}, {:.5}",
-                                            location.latitude, location.longitude
-                                        )
-                                    } else if row.gps.is_err() {
-                                        "위치 정보 확인 불가".to_owned()
-                                    } else {
-                                        "위치 정보 없음".to_owned()
-                                    };
-                                    ui.label(RichText::new(label).size(11.0).color(MUTED));
-                                    if ui
-                                        .add_enabled(
-                                            !self.busy,
-                                            egui::Button::new(
-                                                RichText::new(if location.is_some() {
-                                                    "지도보기"
-                                                } else {
-                                                    "위치 지정"
-                                                })
-                                                .size(11.0)
-                                                .color(CHARCOAL),
-                                            )
-                                            .fill(MAP_BUTTON)
-                                            .stroke(Stroke::new(1.2, MAP_BUTTON_BORDER))
-                                            .corner_radius(3.0)
-                                            .min_size(Vec2::new(58.0, 22.0)),
-                                        )
-                                        .clicked()
-                                    {
-                                        pick = Some(index);
-                                    }
                                 });
                                 if let Status::Failed(error) = &row.status {
                                     ui.horizontal(|ui| {
@@ -638,7 +658,7 @@ impl NativeApp {
                                         ui.add(
                                             egui::Label::new(
                                                 RichText::new(failure_detail(error))
-                                                    .size(11.0)
+                                                    .size(12.0)
                                                     .color(ERROR),
                                             )
                                             .truncate(),
@@ -755,7 +775,7 @@ impl NativeApp {
             )
             .show(root, |ui| {
                 ui.label(RichText::new("위치 정보").size(16.0).strong());
-                ui.label(RichText::new(filename).size(12.0).color(MUTED));
+                ui.label(RichText::new(filename).size(13.0).color(MUTED));
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(if read_only {
@@ -763,7 +783,7 @@ impl NativeApp {
                     } else {
                         "지도를 클릭해 위치를 선택하세요. 드래그로 이동할 수 있습니다."
                     })
-                    .size(11.0),
+                    .size(12.0),
                 );
                 if self.queue_card_rect.is_finite() {
                     ui.add_space(self.queue_card_rect.top() - ui.cursor().top());
@@ -799,13 +819,13 @@ impl NativeApp {
                                     );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         ui.label(
-                                            RichText::new(coordinates).size(11.0).color(MUTED),
+                                            RichText::new(coordinates).size(12.0).color(MUTED),
                                         );
                                     });
                                 });
                             });
                         ui.add_space(2.0);
-                        ui.allocate_ui(Vec2::new(ui.available_width(), 265.0), |ui| {
+                        ui.allocate_ui(Vec2::new(ui.available_width(), MAP_TILE_HEIGHT), |ui| {
                             Map::new(
                                 Some(&mut self.map_tiles),
                                 &mut self.map_memory,
@@ -833,11 +853,14 @@ impl NativeApp {
                                             location.latitude,
                                         ));
                                         let marker = map_ui.painter().with_clip_rect(response.rect);
-                                        marker.circle_filled(position.to_pos2(), 6.0, ERROR);
-                                        marker.circle_stroke(
-                                            position.to_pos2(),
-                                            6.0,
-                                            Stroke::new(1.5, WHITE),
+                                        paint_location_pin(
+                                            &marker,
+                                            &self.pin_texture,
+                                            egui::Rect::from_min_size(
+                                                position.to_pos2() - egui::vec2(16.0, 31.0),
+                                                Vec2::splat(32.0),
+                                            ),
+                                            LOCATION_PIN,
                                         );
                                     }
                                 },
@@ -906,7 +929,7 @@ impl NativeApp {
                                                 "이 위치 사용"
                                             },
                                         )
-                                        .color(CHARCOAL),
+                                        .color(WHITE),
                                     )
                                     .fill(PRIMARY_BUTTON)
                                     .stroke(Stroke::new(1.0, MAP_BUTTON_BORDER))
@@ -969,11 +992,15 @@ impl eframe::App for NativeApp {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
                     if self.map_target.is_some() {
-                        800.0
+                        MAP_WIDTH
                     } else {
-                        400.0
+                        BASE_WIDTH
                     },
-                    520.0,
+                    if self.map_target.is_some() {
+                        MAP_HEIGHT
+                    } else {
+                        BASE_HEIGHT
+                    },
                 )));
         }
         if self.busy {
@@ -998,6 +1025,45 @@ fn bulk_eligible(row: &Row) -> bool {
     !Kind::Mov.matches(&row.path)
         && matches!(&row.gps, Ok(None))
         && !(matches!(row.status, Status::Done(_)) && row.selected_location.is_some())
+}
+
+fn location_pin(ui: &mut egui::Ui, texture: &egui::TextureHandle, active: bool) -> egui::Response {
+    let sense = if active {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(18.0, 24.0), sense);
+    let color = if active {
+        LOCATION_PIN
+    } else {
+        Color32::from_rgb(190, 185, 178)
+    };
+    paint_location_pin(
+        ui.painter(),
+        texture,
+        egui::Rect::from_center_size(rect.center(), Vec2::splat(18.0)),
+        color,
+    );
+    response.on_hover_text(if active {
+        "위치 보기"
+    } else {
+        "위치 정보 없음"
+    })
+}
+
+fn paint_location_pin(
+    painter: &egui::Painter,
+    texture: &egui::TextureHandle,
+    rect: egui::Rect,
+    tint: Color32,
+) {
+    painter.image(
+        texture.id(),
+        rect,
+        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+        tint,
+    );
 }
 
 fn file_icon(ui: &mut egui::Ui, is_video: bool) {

@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "levien-native-ui-mastery": {
+      "commit": "92361f525fbbdb54c6ef5d38f0d8bc6aa4e4cadc",
+      "computedHash": "a62372e369b69a11d2a535b6e1ef8c0b935ebe52cf57de139f972883295604d3",
+      "skillPath": "languages/rust/levien/SKILL.md",
+      "source": "copyleftdev/sk1llz",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

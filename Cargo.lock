@@ -1876,6 +1876,7 @@ name = "mov2mp4"
 version = "0.4.0"
 dependencies = [
  "eframe",
+ "egui_extras",
  "little_exif",
  "miniz_oxide 0.8.9",
  "nom-exif",

@@ -7,7 +7,10 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/app.rc");
     println!("cargo:rerun-if-changed=assets/mov2mp4.ico");
 
-    if !env::var("TARGET").unwrap_or_default().contains("windows-msvc") {
+    if !env::var("TARGET")
+        .unwrap_or_default()
+        .contains("windows-msvc")
+    {
         return;
     }
 
